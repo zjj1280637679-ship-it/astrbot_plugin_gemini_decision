@@ -1,0 +1,20 @@
+{
+  "enable_test_command": {
+    "description": "启用管理员诊断指令 /gemini_decision_test",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，管理员可在聊天中发送 /gemini_decision_test [provider_id] 实测布尔、单选、评分三种决策题型。"
+  },
+  "default_api_base": {
+    "description": "新建模板默认 API Base URL",
+    "type": "string",
+    "default": "https://generativelanguage.googleapis.com",
+    "hint": "在 WebUI「决策模型」中新增 Google Gemini Decisions 时预填的默认地址，可填官方地址或反代/Cloudflare AI Gateway 地址。"
+  },
+  "default_model": {
+    "description": "新建模板默认决策模型 ID",
+    "type": "string",
+    "default": "gemini-decision-1",
+    "hint": "Google 官方决策模型 ID，目前为 gemini-decision-1。"
+  }
+}
