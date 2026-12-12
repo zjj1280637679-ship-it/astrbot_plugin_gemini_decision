@@ -7,7 +7,7 @@ desc: |
   2. 原生零输出 Token 协议：直连 POST /v1beta/decisions，单次前向传递并行评估 1~1000 个布尔(noul)/单选(choice)/评分(score)问题；
   3. 深度适配 AstrBot v4.30+：自动解决 validate_config 密钥校验、热重载冲突、WebUI 条件字段隐藏、中文问题键、2位小数概率舍入容差、空输入保护、安全拦截解析及多 Key 429 自动轮换；
   4. 支持可选多模态输入（图片/音频/视频/PDF）与管理员联测指令 /gemini_decision_test。
-version: "1.1.0"
+version: "1.1.1"
 author: "zjj1280637679-ship-it"
 repo: "https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision"
 social_link: "https://github.com/zjj1280637679-ship-it"

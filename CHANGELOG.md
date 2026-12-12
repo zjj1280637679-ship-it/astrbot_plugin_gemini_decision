@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 语义化版本规范。
 
+## [1.1.1] - 2026-12-12
+
+### 🔧 插件市场审核规范修复
+- 将 `gemini_decision_provider.py` 中的日志导入由 `from astrbot import logger` 改为官方规范要求的 `from astrbot.api import logger`。
+- 将 `DecisionProvider` 及决策模型实体类导入统一收口至公共接口 `astrbot.api.provider`。
+- 在单元测试中新增全仓库 AST 静态导入审计，确保持续符合 AstrBot 插件市场规范。
+
 ## [1.1.0] - 2026-12-12
 
 ### 🛡️ 对标 AstrBot 官方规范与竞品交叉调研加固

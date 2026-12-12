@@ -90,7 +90,7 @@ class TestGeminiDecisionPluginAudit(unittest.TestCase):
         self.assertIsNotNone(res)
         meta = res.get("metadata", {})
         self.assertEqual(meta.get("name"), "astrbot_plugin_gemini_decision")
-        self.assertEqual(meta.get("version"), "1.1.0")
+        self.assertEqual(meta.get("version"), "1.1.1")
         self.assertEqual(meta.get("author"), "zjj1280637679-ship-it")
 
         schema = json.loads((PLUGIN_DIR / "_conf_schema.json").read_text(encoding="utf-8"))
@@ -606,6 +606,52 @@ class TestGeminiDecisionPluginAudit(unittest.TestCase):
 
         asyncio.run(run())
         print("  [PASS] 12. 优雅关闭排空与关闭后调用拦截通过")
+
+    def test_13_marketplace_static_import_audit(self):
+        """AST static check enforcing AstrBot Cloud marketplace audit rules."""
+        import ast
+
+        plugin_dir = Path(__file__).resolve().parent
+        runtime_files = [
+            p for p in plugin_dir.glob("*.py") if not p.name.startswith("test_")
+        ]
+        self.assertGreaterEqual(len(runtime_files), 2)
+
+        for py_file in plugin_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    for alias in node.names:
+                        if alias.name == "logger":
+                            self.assertEqual(
+                                mod,
+                                "astrbot.api",
+                                f"{py_file.name}:{node.lineno} must import logger only from astrbot.api, got {mod}",
+                            )
+                        if mod in {"logging", "loguru"}:
+                            self.fail(
+                                f"{py_file.name}:{node.lineno} must not import {mod}"
+                            )
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name in {"logging", "loguru"}:
+                            self.fail(
+                                f"{py_file.name}:{node.lineno} must not import {alias.name}"
+                            )
+
+        for py_file in runtime_files:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "print"
+                ):
+                    self.fail(
+                        f"{py_file.name}:{node.lineno} must use astrbot.api.logger instead of print()"
+                    )
+        print("  [PASS] 13. AstrBot 插件市场 AST 静态导入与日志规范审计通过")
 
 
 if __name__ == "__main__":

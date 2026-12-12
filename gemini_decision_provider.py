@@ -11,14 +11,15 @@ from typing import Any, TypeGuard
 
 import httpx
 
-from astrbot import logger
-from astrbot.core.provider.entities import (
+from astrbot.api import logger
+from astrbot.api.provider import (
     DecisionAnswer,
     DecisionBooleanAnswer,
     DecisionBooleanQuestion,
     DecisionChoiceAnswer,
     DecisionChoiceQuestion,
     DecisionError,
+    DecisionProvider,
     DecisionQuestion,
     DecisionScoreAnswer,
     DecisionScoreQuestion,
@@ -26,7 +27,6 @@ from astrbot.core.provider.entities import (
     ProviderMetaData,
     ProviderType,
 )
-from astrbot.core.provider.provider import DecisionProvider
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 from astrbot.core.provider.sources.request_retry import retry_provider_request
 from astrbot.core.utils.network_utils import log_connection_failure

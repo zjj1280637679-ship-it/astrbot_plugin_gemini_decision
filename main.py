@@ -44,7 +44,7 @@ __all__ = [
     "astrbot_plugin_gemini_decision",
     "zjj1280637679-ship-it",
     "为 AstrBot 决策模型（Decision Provider）新增 Google Gemini Decisions API (gemini-decision-1) 供应商支持",
-    "1.1.0",
+    "1.1.1",
     "https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision",
 )
 class GeminiDecisionPlugin(Star):
