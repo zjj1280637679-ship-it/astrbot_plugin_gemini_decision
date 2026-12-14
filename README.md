@@ -1,37 +1,67 @@
-# astrbot_plugin_gemini_decision
+<div align="center">
 
-为 **AstrBot (`>= v4.29.4`)** 的 **决策模型（Decision Provider）** 新增 **Google Gemini Decisions API (`gemini-decision-1`)** 原生供应商插件。
+<img src="https://raw.githubusercontent.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision/main/logo.png" width="116" height="116" alt="Gemini裁判官 Logo" />
 
-## 为什么需要这个插件？
+# ⚖️ Gemini裁判官 (`astrbot_plugin_gemini_decision`)
 
-AstrBot 内置的决策模型仅包含 `System One` 与 `OpenAI Decisions`，尚未原生收录 Google 推出的 **Gemini Decisions API (`gemini-decision-1`)**。
+**为 AstrBot 决策模型接入原生 Google Gemini Decisions API (`gemini-decision-1`)：零输出 Token · 单次并发 1~1000 题 · 深度填平 AstrBot v4.30+ 全链路坑点**
 
-- **原生零输出 Token**：单次前向传递即可并行评估 `1 ~ 1,000` 个问题，输出 Token 恒为 `0`，返回校准后的概率与置信度。
-- **支持免费额度 & 超低成本**：Google AI Studio 提供 Free Tier，Paid Tier 仅 `$0.10 / 1M input tokens`（262,144 上下文窗口）。
-- **三种完整题型**：完整映射 AstrBot `DecisionBooleanQuestion` (`noul`)、`DecisionChoiceQuestion` (`choice`) 与 `DecisionScoreQuestion` (`score`)。
+[![Version](https://img.shields.io/badge/version-v1.1.1-3b82f6?style=flat-square)](https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision)
+[![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.29.4-10b981?style=flat-square)](https://github.com/AstrBotDevs/AstrBot)
+[![Output Tokens](https://img.shields.io/badge/Output%20Tokens-0%20Zero--Output-8b5cf6?style=flat-square)](#为什么要做gemini裁判官)
+[![LLM Tools](https://img.shields.io/badge/LLM%20Tools-0%20占用-f59e0b?style=flat-square)](#核心架构与协议桥接)
+[![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
 
-## 本插件解决的深层工程坑点（非表面包装）
+</div>
 
-在实查 AstrBot `v4.30.4` 前后端源码与 Google Gemini Decisions API 官方规范后，本插件针对以下容易静默崩溃的问题做了彻底处理：
+---
 
-1. **WebUI `validate_config` 类型冲突**：AstrBot 后端仅对 `system_one_decision` / `openai_decision` 将 `provider.key` 特判为 `string`，插件注册的新决策适配器若填字符串会在保存配置时报错。本插件原生采用 `key: list[str]`（完全通过核心校验，同时兼容 `$GEMINI_API_KEY` 环境变量解析），并解锁 **多 Key 在 HTTP 429 时自动轮换**。
-2. **WebUI 条件字段隐藏与 i18n 键泄露**：核心 `total_timeout` / `max_concurrency` 硬编码了 `condition: {type: "system_one_decision"}`，且 Dashboard 会将新增自定义字段强行转为 `provider_group.provider.<key>.description`（若前端未编译对应翻译则会显示原始英文 key）。本插件直接复用 AstrBot 原生多语言 `total_timeout` / `max_concurrency` 字段并解除硬编码条件限制（卸载时自动恢复），在 WebUI 中呈现 100% 原生中/英/日/俄翻译、零原始 i18n 键泄露。
-3. **插件热重载崩溃**：AstrBot 的 `@register_provider_adapter` 重复注册会抛出 `ValueError`。本插件采用幂等注册 + 卸载清理 + `initialize()` 自动热挂载已配置的 `gemini_decision` 实例，支持反复重载与重启无感生效。
-4. **`DecisionProvider.test()` 连通测试空条件/空输入踩坑**：AstrBot 内置测试会传入 `criteria={"true": "", "false": ""}` 与 `state={}`；而 Gemini Decisions API 要求字段名为 `true_description`/`false_description` 且禁止空 `input`。本插件自动映射并剔除空描述，同时将空输入安全序列化为 `"{}"`。
-5. **2 位小数概率舍入容差**：Gemini 官方返回的校准概率常保留 2 位小数（例如官方文档示例 `0.03 + 0.83 + 0.15 = 1.01`）。若沿用 OpenAI/SystemOne 的 `1e-3` 或 `5e-7` 固定阈值会频繁误报 `DecisionError`。本插件按选项数量动态计算舍入容差（`max(1e-3, N * 0.005 + 1e-6)`）。
-6. **中文/特殊字符问题键限制**：Gemini 要求问题键必须匹配 `^[A-Za-z0-9_-]{1,64}$`（且模型本身看不到问题键）。本插件自动将调用方键名映射为 `q0, q1, ...` 并在返回时还原，彻底避免中文键名触发 HTTP 400。
-7. **JSON 业务字段与多模态块碰撞**：遵循 Google 官方建议，普通 `dict`/`list` 状态统一序列化为 JSON 文本发送，避免业务字段里的 `"type"` 被误判为内容块；需要发送图片/音频/视频/PDF 时可通过 `GeminiDecisionInput` 显式传入。
-8. **安全过滤拦截双形态解析**：同时识别 HTTP 400 的 `error.code`（`safety` / `prohibited_content` / `blocklist` / `image_safety` / `content_blocked`）与 HTTP 200 的 `prompt_feedback.block_reason`，并对所有错误日志进行密钥脱敏。
-9. **URL 与代理鲁棒性**：兼容官方地址（带或不带末尾 `/`）、`/v1beta`、`/v1beta/decisions`、Cloudflare AI Gateway 及自定义反代；配置显式 `proxy` 时关闭 `trust_env` 避免系统环境变量冲突，留空时自动继承系统代理。
+## 为什么要做「Gemini裁判官」？
 
-## 快速上手
+AstrBot 原生内置的决策模型（Decision Provider）目前仅支持 `System One` 与 `OpenAI Decisions`，尚未内置 Google 推出的 **`gemini-decision-1` Decisions API**。
 
-1. 安装并启用本插件后，打开 AstrBot WebUI → **模型提供商** → 切换到 **决策模型** 标签页。
-2. 点击新增，选择带 Google 图标的 **Google Gemini Decisions**。
-3. 填入你的 Google AI Studio API Key（支持填多个 Key 用于 429 自动轮换，也支持 `$GEMINI_API_KEY`），国内网络环境请填写 `proxy`（如 `http://127.0.0.1:7890`）或中转 `api_base`。
-4. 点击 **保存** 并点击 **测试** 按钮，或在聊天中发送 `/gemini_decision_test` 联测全部三种题型。
+相比用普通聊天模型做分类/路由/读空气判断，**Gemini Decisions API** 具备降维打击级优势：
+- **原生零输出 Token**：单次前向推理即可并行评估 **`1 ~ 1,000` 个问题**，输出 Token 恒为 `0`，直接返回校准后的概率分布与置信度；
+- **极低成本 + Free Tier**：Google AI Studio 提供免费额度，付费档仅 `$0.10 / 1M input tokens`（262,144 上下文窗口）；
+- **全题型覆盖**：原生映射 AstrBot `DecisionBooleanQuestion` (`noul`)、`DecisionChoiceQuestion` (`choice`) 与 `DecisionScoreQuestion` (`score`)，并支持多模态输入（图片 / 音频 / 视频 / PDF）。
 
-## 插件调用示例
+---
+
+## 核心架构与协议桥接
+
+```mermaid
+flowchart LR
+    CALLER["AstrBot 插件 / 读空气工作台<br/>context.decision.yes_no / choose / ask"] --> ADAPTER["GeminiDecisionProvider<br/>(幂等热重载注册)"]
+    ADAPTER --> MAP["协议适配层<br/>中文键 q0..qn 映射 · 空输入保护<br/>动态舍入容差 · 多 Key 429 轮换"]
+    MAP -->|HTTPS + 可选 Proxy / AI Gateway| API["Google Gemini Decisions API<br/>POST /v1beta/decisions"]
+    API -->|校准概率 + 置信度 + 安全拦截解析| MAP
+    MAP -->|还原原始中文键名与强类型结果| CALLER
+```
+
+### 我们替你填平的 9 个深层工程坑点（非表面包装）
+
+| # | 隐蔽坑点 | ⚖️ Gemini裁判官的根治方案 |
+|---|---|---|
+| 1 | **WebUI `validate_config` 密钥类型报错** | 原生采用 `key: list[str]`（兼容 `$GEMINI_API_KEY`），100% 通过核心校验并解锁 **HTTP 429 多 Key 自动轮换** |
+| 2 | **WebUI 字段隐藏与 i18n 键泄露** | 复用核心多语言 `total_timeout` / `max_concurrency` 并动态解除硬编码条件（卸载时干净恢复），零原始 i18n 键泄露 |
+| 3 | **插件热重载重复注册崩溃** | 幂等注册 + 卸载清理 + `initialize()` 自动热挂载已配置实例，反复重载无感生效 |
+| 4 | **`DecisionProvider.test()` 空条件/空输入报错** | 自动映射并剔除空 `true_description`/`false_description`，空 `state={}` 安全序列化为 `"{}"` |
+| 5 | **2 位小数概率和 ≠ 1.00 误报异常** | 按选项数 `N` 动态计算舍入容差 `max(1e-3, N * 0.005 + 1e-6)`，彻底消除 `0.03+0.83+0.15=1.01` 误判 |
+| 6 | **中文/特殊字符问题键触发 HTTP 400** | 自动映射为 `q0, q1, ...` 发送并在返回时无损还原原始中文键名 |
+| 7 | **业务 JSON 的 `"type"` 与多模态块碰撞** | 普通 `dict`/`list` 统一 JSON 文本序列化；多模态通过 `GeminiDecisionInput` 显式构造 |
+| 8 | **安全拦截双形态漏判** | 同时识别 HTTP 400 `error.code` 与 HTTP 200 `prompt_feedback.block_reason`，错误日志全程密钥脱敏 |
+| 9 | **代理与自定义反代兼容** | 自动兼容 `/v1beta`、`/v1beta/decisions`、Cloudflare AI Gateway；显式 `proxy` 时关闭 `trust_env` 防环境变量冲突 |
+
+---
+
+## 30 秒快速上手
+
+1. 安装并启用本插件后，进入 AstrBot WebUI → **模型提供商** → **决策模型** 标签页；
+2. 点击新增，选择带 Google 图标的 **`Google Gemini Decisions`**；
+3. 填入 Google AI Studio API Key（支持多 Key 轮换或 `$GEMINI_API_KEY`），按需配置 `proxy` 或中转 `api_base`；
+4. 点击 **保存 → 测试**，或在聊天中发送 `/gemini_decision_test` 联测全部三种题型。
+
+### 插件调用示例
 
 ```python
 from astrbot.api.provider import (
@@ -53,9 +83,8 @@ route = await self.context.decision.choose(
     criteria={"qa": "问答咨询", "action": "执行操作", "chitchat": "闲聊"},
     state="帮我查一下今天的天气",
 )
-print(route.choice, route.probability, route.confidence)
 
-# 3. 单次并发多题 + 评分
+# 3. 单次并发多题 + 评分（仍为 0 输出 Token）
 answers = await self.context.decision.ask(
     {
         "是否紧急": DecisionBooleanQuestion("是否是线上故障？"),
@@ -68,7 +97,8 @@ answers = await self.context.decision.ask(
 )
 ```
 
-### 多模态输入（可选）
+<details>
+<summary>点击展开：多模态输入示例（图片 / 音频 / 视频 / PDF）</summary>
 
 ```python
 from data.plugins.astrbot_plugin_gemini_decision.gemini_decision_provider import (
@@ -87,6 +117,22 @@ res = await self.context.decision.yes_no(
 )
 ```
 
-## 开源协议
+</details>
 
-MIT License
+---
+
+## 安全设计与架构边界
+
+- **密钥全程脱敏**：所有异常堆栈与日志输出自动掩码 API Key，不落盘任何明文凭据；
+- **零主模型槽位占用**：作为纯原生 `DecisionProvider` 注入，不向主模型注册冗余 `@llm_tool`；
+- 完整架构契约与验收指标见 [TECH_SPEC.md](TECH_SPEC.md)。
+
+## 安装方式
+
+```text
+https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision
+```
+
+## 开源许可
+
+[MIT License](LICENSE)
