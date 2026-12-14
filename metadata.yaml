@@ -1,5 +1,5 @@
 name: astrbot_plugin_gemini_decision
-display_name: "Google Gemini 决策模型供应商"
+display_name: "Gemini裁判官"
 desc: |
   为 AstrBot 决策模型（Decision Provider）新增原生 Google Gemini Decisions API (gemini-decision-1) 供应商支持。
   核心特性：
