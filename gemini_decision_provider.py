@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import json
 import math
 import os
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeGuard
@@ -40,6 +42,9 @@ DEFAULT_MODEL = "gemini-decision-1"
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_TOTAL_TIMEOUT = 10.0
 DEFAULT_MAX_CONCURRENCY = 4
+DEFAULT_KEY_COOLDOWN_SECONDS = 30.0
+MIN_KEY_COOLDOWN_SECONDS = 5.0
+MAX_KEY_COOLDOWN_SECONDS = 120.0
 
 # Gemini Decisions API limits (https://aistudio.google.com/docs/decisions-api)
 MAX_QUESTIONS_PER_REQUEST = 1000
@@ -386,6 +391,60 @@ def _extract_error_detail(response: httpx.Response, secrets: Sequence[str]) -> t
     return None, ""
 
 
+def _parse_retry_after_seconds(
+    response: httpx.Response,
+    *,
+    default_seconds: float = DEFAULT_KEY_COOLDOWN_SECONDS,
+) -> float:
+    """Parse 429 cooldown delay from HTTP Retry-After (seconds or HTTP-date)
+    or Google RPC error.details[google.rpc.RetryInfo].retryDelay, clamped to [5, 120]s."""
+    parsed_delay: float | None = None
+
+    raw_hdr = (response.headers.get("retry-after") or "").strip()
+    if raw_hdr:
+        try:
+            val = float(raw_hdr)
+            if math.isfinite(val):
+                parsed_delay = val
+        except ValueError:
+            try:
+                dt = email.utils.parsedate_to_datetime(raw_hdr)
+                if dt is not None:
+                    now_ts = time.time()
+                    parsed_delay = dt.timestamp() - now_ts
+            except Exception:
+                pass
+
+    if parsed_delay is None:
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, Mapping):
+            err = payload.get("error")
+            details = err.get("details") if isinstance(err, Mapping) else None
+            if isinstance(details, list):
+                for item in details:
+                    if not isinstance(item, Mapping):
+                        continue
+                    t = str(item.get("@type") or "")
+                    if t.endswith("google.rpc.RetryInfo") or "retryDelay" in item:
+                        rd = str(item.get("retryDelay") or "").strip()
+                        if rd.endswith("s"):
+                            rd = rd[:-1].strip()
+                        try:
+                            val = float(rd)
+                            if math.isfinite(val):
+                                parsed_delay = val
+                                break
+                        except ValueError:
+                            continue
+
+    if parsed_delay is None:
+        parsed_delay = default_seconds
+    return max(MIN_KEY_COOLDOWN_SECONDS, min(MAX_KEY_COOLDOWN_SECONDS, float(parsed_delay)))
+
+
 class GeminiDecisionProvider(DecisionProvider):
     """Decision provider backed by Google's native Gemini Decisions API
     (``POST /v1beta/decisions``, model ``gemini-decision-1``).
@@ -429,6 +488,7 @@ class GeminiDecisionProvider(DecisionProvider):
 
         self.api_keys: list[str] = _extract_api_keys(provider_config)
         self._key_index: int = 0
+        self._key_cooldown_until: list[float] = [0.0] * len(self.api_keys)
 
         parsed_endpoint = httpx.URL(self.endpoint)
         if (
@@ -484,18 +544,57 @@ class GeminiDecisionProvider(DecisionProvider):
         self.client = httpx.AsyncClient(**client_kwargs)
         self.set_model(self.model)
 
-    def _current_api_key(self) -> str:
-        if not self.api_keys:
-            return ""
-        return self.api_keys[self._key_index % len(self.api_keys)]
+    def _select_key_slot(self, now: float | None = None) -> int | None:
+        """Select the next non-cooled key slot; if all slots are cooling, fall back to
+        the slot whose cooldown expires earliest (never hard-reject)."""
+        n = len(self.api_keys)
+        if n == 0:
+            return None
+        if len(self._key_cooldown_until) != n:
+            self._key_cooldown_until = [0.0] * n
+        ts = time.monotonic() if now is None else now
+        start = self._key_index % n
+        for offset in range(n):
+            idx = (start + offset) % n
+            if ts >= self._key_cooldown_until[idx]:
+                self._key_index = idx
+                return idx
+        # All keys are cooling: pick earliest-expiring slot as fail-open fallback
+        earliest_idx = min(range(n), key=lambda i: self._key_cooldown_until[i])
+        self._key_index = earliest_idx
+        return earliest_idx
 
-    def _rotate_api_key(self) -> bool:
-        if len(self.api_keys) <= 1:
+    def _current_api_key(self) -> str:
+        slot = self._select_key_slot()
+        if slot is None:
+            return ""
+        return self.api_keys[slot]
+
+    def _mark_key_cooldown(self, slot: int, cooldown_seconds: float) -> None:
+        n = len(self.api_keys)
+        if not (0 <= slot < n):
+            return
+        if len(self._key_cooldown_until) != n:
+            self._key_cooldown_until = [0.0] * n
+        self._key_cooldown_until[slot] = time.monotonic() + cooldown_seconds
+
+    def _rotate_api_key(self, *, cooldown_seconds: float | None = None) -> bool:
+        n = len(self.api_keys)
+        if n == 0:
             return False
-        self._key_index = (self._key_index + 1) % len(self.api_keys)
+        cur_slot = self._key_index % n
+        if cooldown_seconds is not None:
+            self._mark_key_cooldown(cur_slot, cooldown_seconds)
+        if n <= 1:
+            return False
+        self._key_index = (cur_slot + 1) % n
+        next_slot = self._select_key_slot()
+        if next_slot is not None:
+            self._key_index = next_slot
         logger.info(
             f"[Gemini Decision] Rotated API key to slot "
-            f"{self._key_index + 1}/{len(self.api_keys)}"
+            f"{self._key_index + 1}/{n}"
+            + (f" (prev slot cooled {cooldown_seconds:.0f}s)" if cooldown_seconds else "")
         )
         return True
 
@@ -636,12 +735,9 @@ class GeminiDecisionProvider(DecisionProvider):
                 f"Gemini decision request is not JSON serializable: {exc}"
             ) from exc
 
-        # Allow extra retry slots for multi-key rotation on HTTP 429 when caller didn't override
+        # Allow multi-key rotation on HTTP 429 regardless of request_max_retries
         effective_attempts = max(1, int(request_max_retries) + 1)
-        if request_max_retries == 0 and len(self.api_keys) > 1:
-            key_rotations_remaining = len(self.api_keys) - 1
-        else:
-            key_rotations_remaining = 0
+        key_rotations_remaining = max(0, len(self.api_keys) - 1)
 
         async def _post() -> Any:
             nonlocal key_rotations_remaining
@@ -663,10 +759,12 @@ class GeminiDecisionProvider(DecisionProvider):
                     content=request_body,
                     headers=req_headers,
                 )
-                if response.status_code == 429 and self._rotate_api_key():
-                    if key_rotations_remaining > 0:
-                        key_rotations_remaining -= 1
-                        continue
+                if response.status_code == 429:
+                    cooldown_s = _parse_retry_after_seconds(response)
+                    if self._rotate_api_key(cooldown_seconds=cooldown_s):
+                        if key_rotations_remaining > 0:
+                            key_rotations_remaining -= 1
+                            continue
                 response.raise_for_status()
                 return response.json()
 

@@ -653,6 +653,68 @@ class TestGeminiDecisionPluginAudit(unittest.TestCase):
                     )
         print("  [PASS] 13. AstrBot 插件市场 AST 静态导入与日志规范审计通过")
 
+    def test_14_429_key_cooldown_fallback_retry_after_and_retries(self):
+        """Wave 1: 429 per-key cooldown skips cooled slot, falls back to earliest-expiring when all cooled,
+        parses Retry-After & RetryInfo.retryDelay, and rotates even when request_max_retries > 0."""
+        import time as _time
+        from astrbot_plugin_gemini_decision.gemini_decision_provider import (
+            _parse_retry_after_seconds,
+        )
+
+        # 1. Retry-After header (numeric) + Google RPC RetryInfo.retryDelay + clamp
+        r_hdr = httpx.Response(429, headers={"Retry-After": "45"})
+        self.assertEqual(_parse_retry_after_seconds(r_hdr), 45.0)
+        r_clamp = httpx.Response(429, headers={"Retry-After": "9999"})
+        self.assertEqual(_parse_retry_after_seconds(r_clamp), 120.0)
+        r_rpc = httpx.Response(
+            429,
+            json={
+                "error": {
+                    "code": 429,
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                            "retryDelay": "18.5s",
+                        }
+                    ],
+                }
+            },
+        )
+        self.assertAlmostEqual(_parse_retry_after_seconds(r_rpc), 18.5, places=2)
+
+        # 2. Multi-key 429 cooldown + rotation works even when request_max_retries > 0
+        seen_keys: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            k = request.headers.get("x-goog-api-key", "")
+            seen_keys.append(k)
+            if k == "key-slot-0-abcdef":
+                return httpx.Response(429, headers={"Retry-After": "60"}, json={"error": {"message": "rate limited"}})
+            return httpx.Response(200, json={"answers": {"q0": {"type": "noul", "noul": 0.85}}})
+
+        async def run():
+            prov = _make_provider(handler, key=["key-slot-0-abcdef", "key-slot-1-ghijkl"])
+            try:
+                q = {"ok": DecisionBooleanQuestion(instructions="is ok?")}
+                ans1 = await prov.ask(q, state="hello", request_max_retries=1)
+                self.assertAlmostEqual(ans1["ok"].probability, 0.85, places=2)
+                self.assertEqual(seen_keys, ["key-slot-0-abcdef", "key-slot-1-ghijkl"])
+
+                # Next call must skip cooled slot 0 and go straight to slot 1
+                ans2 = await prov.ask(q, state="hello2", request_max_retries=0)
+                self.assertAlmostEqual(ans2["ok"].probability, 0.85, places=2)
+                self.assertEqual(seen_keys[-1], "key-slot-1-ghijkl")
+
+                # When ALL keys are cooling, pick earliest-expiring slot (never hard-reject)
+                now = _time.monotonic()
+                prov._key_cooldown_until = [now + 10.0, now + 50.0]
+                self.assertEqual(prov._select_key_slot(now=now), 0)
+            finally:
+                await prov.terminate()
+
+        asyncio.run(run())
+        print("  [PASS] 14. 429 单Key冷却跳过 + 全冷却保底 + Retry-After/RetryInfo 解析 + request_max_retries>0 轮转通过")
+
 
 if __name__ == "__main__":
     print("=" * 70)
