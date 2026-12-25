@@ -43,8 +43,8 @@ __all__ = [
 @register(
     "astrbot_plugin_gemini_decision",
     "zjj1280637679-ship-it",
-    "为 AstrBot 决策模型（Decision Provider）新增 Google Gemini Decisions API (gemini-decision-1) 供应商支持",
-    "1.1.1",
+    "为 AstrBot 接入 Google Gemini Decisions，支持批量判断、单选和评分。",
+    "1.1.2",
     "https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision",
 )
 class GeminiDecisionPlugin(Star):
@@ -115,7 +115,7 @@ class GeminiDecisionPlugin(Star):
     async def cmd_gemini_decision_test(
         self, event: AstrMessageEvent, provider_id: str = ""
     ):
-        """管理员诊断指令：测试 Google Gemini 决策模型（支持 yes/no、choice、score 联测）"""
+        """管理员可用一条示例消息测试判断、单选和评分三种题型。"""
         if not self.enable_test_command:
             return
 
@@ -173,11 +173,11 @@ class GeminiDecisionPlugin(Star):
             c_ans: Any = answers["category"]
             s_ans: Any = answers["severity"]
             yield event.plain_result(
-                f"✅ Gemini 决策模型连通性与三题型实测通过（{elapsed_ms:.0f} ms）\n"
-                f"• Provider: {target_id or '(default)'}\n"
-                f"• [noul] is_urgent: P(yes)={b_ans.probability:.3f}\n"
-                f"• [choice] category: {c_ans.choice} (p={c_ans.probability:.3f}, conf={c_ans.confidence:.3f})\n"
-                f"• [score] severity: {s_ans.score:.2f} / 2.00 (conf={s_ans.confidence:.3f})"
+                f"✅ 三种题型均已返回结果（{elapsed_ms:.0f} ms）\n"
+                f"• 决策提供商　{target_id or '默认提供商'}\n"
+                f"• 判断　紧急故障的概率为 {b_ans.probability:.1%}\n"
+                f"• 单选　处理团队 {c_ans.choice}（概率 {c_ans.probability:.1%}，置信度 {c_ans.confidence:.1%}）\n"
+                f"• 评分　故障等级 {s_ans.score:.2f} / 2.00（置信度 {s_ans.confidence:.1%}）"
             )
         except DecisionError as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000

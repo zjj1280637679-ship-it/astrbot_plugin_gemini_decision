@@ -1,0 +1,35 @@
+name: 决策请求问题
+description: 提供可复现的步骤和脱敏后的环境信息
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先移除密钥、聊天内容、群号、个人账号、完整文件路径和临时链接。无需上传整份配置或完整日志。
+  - type: input
+    id: versions
+    attributes:
+      label: AstrBot 和插件版本
+      description: 请写明两个版本，以及操作系统或容器环境。
+    validations:
+      required: true
+  - type: input
+    id: scenario
+    attributes:
+      label: 题型与返回状态
+      placeholder: 布尔、单选、评分、批量，HTTP 状态码
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎样复现
+      description: 请用虚构内容描述题型、是否并发、密钥数量、是否设有固定认证头，以及是否走代理。请勿提供密钥、原始请求头或转发地址。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望结果和实际结果
+      description: 如有错误，附上能说明问题的几行脱敏日志即可。
+    validations:
+      required: true

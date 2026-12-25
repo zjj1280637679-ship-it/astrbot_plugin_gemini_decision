@@ -90,7 +90,7 @@ class TestGeminiDecisionPluginAudit(unittest.TestCase):
         self.assertIsNotNone(res)
         meta = res.get("metadata", {})
         self.assertEqual(meta.get("name"), "astrbot_plugin_gemini_decision")
-        self.assertEqual(meta.get("version"), "1.1.1")
+        self.assertEqual(meta.get("version"), "1.1.2")
         self.assertEqual(meta.get("author"), "zjj1280637679-ship-it")
 
         schema = json.loads((PLUGIN_DIR / "_conf_schema.json").read_text(encoding="utf-8"))
@@ -714,6 +714,94 @@ class TestGeminiDecisionPluginAudit(unittest.TestCase):
 
         asyncio.run(run())
         print("  [PASS] 14. 429 单Key冷却跳过 + 全冷却保底 + Retry-After/RetryInfo 解析 + request_max_retries>0 轮转通过")
+
+    def test_15_late_429_stays_with_the_request_key(self):
+        """Both calls use A before the first response switches the provider to B."""
+
+        async def run():
+            started, release = asyncio.Event(), asyncio.Event()
+            seen: list[str] = []
+
+            async def handler(request: httpx.Request) -> httpx.Response:
+                seen.append(request.headers["x-goog-api-key"])
+                if len(seen) == 1:
+                    started.set()
+                    await release.wait()
+                    return httpx.Response(429, headers={"Retry-After": "5"})
+                if len(seen) == 2:
+                    return httpx.Response(429, headers={"Retry-After": "90"})
+                return httpx.Response(
+                    200, json={"answers": {"q0": {"type": "noul", "noul": 0.85}}}
+                )
+
+            prov = _make_provider(handler, key=["slot-A", "slot-B"], max_concurrency=2)
+            q = {"ok": DecisionBooleanQuestion("ok?")}
+            late = asyncio.create_task(prov.ask(q, state="late"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await prov.ask(q, state="first")
+                deadline = prov._key_cooldown_until[0]
+                self.assertGreater(deadline, 0)
+                release.set()
+                await late
+                self.assertEqual(seen, ["slot-A", "slot-A", "slot-B", "slot-B"])
+                self.assertEqual(prov._key_cooldown_until, [deadline, 0.0])
+            finally:
+                release.set()
+                if not late.done():
+                    late.cancel()
+                await asyncio.gather(late, return_exceptions=True)
+                await prov.terminate()
+
+        asyncio.run(run())
+
+    def test_16_single_key_429_never_shortens_a_cooldown(self):
+        """A single slot remains usable as the last resort without extra rotation."""
+        delays = iter(["90", "5"])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(429, headers={"Retry-After": next(delays)})
+
+        async def run():
+            prov = _make_provider(handler, key=["only-slot"])
+            q = {"ok": DecisionBooleanQuestion("ok?")}
+            try:
+                with self.assertRaisesRegex(DecisionError, "HTTP 429"):
+                    await prov.ask(q, state="first")
+                deadline = prov._key_cooldown_until[0]
+                self.assertGreater(deadline, 0)
+                with self.assertRaisesRegex(DecisionError, "HTTP 429"):
+                    await prov.ask(q, state="second")
+                self.assertEqual(prov._key_cooldown_until[0], deadline)
+            finally:
+                await prov.terminate()
+
+        asyncio.run(run())
+
+    def test_17_fixed_auth_does_not_rotate_unused_keys(self):
+        """A relay's own credentials take precedence over the configured pool."""
+
+        async def run(header: str):
+            calls = []
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                calls.append(request.headers.get(header))
+                return httpx.Response(429)
+
+            prov = _make_provider(
+                handler, key=["slot-A", "slot-B"], custom_headers={header: "fixed"}
+            )
+            try:
+                with self.assertRaisesRegex(DecisionError, "HTTP 429"):
+                    await prov.ask({"q": DecisionBooleanQuestion("ok?")}, state="relay")
+                self.assertEqual(calls, ["fixed"])
+                self.assertEqual(prov._key_cooldown_until, [0.0, 0.0])
+            finally:
+                await prov.terminate()
+
+        for header in ("Authorization", "X-Goog-Api-Key"):
+            with self.subTest(header=header):
+                asyncio.run(run(header))
 
 
 if __name__ == "__main__":

@@ -1,13 +1,10 @@
 name: astrbot_plugin_gemini_decision
 display_name: "Gemini裁判官"
-desc: |
-  为 AstrBot 决策模型（Decision Provider）新增原生 Google Gemini Decisions API (gemini-decision-1) 供应商支持。
-  核心特性：
-  1. WebUI 无缝集成：在“模型提供商 → 决策模型”中新增带官方 Google 图标的「Google Gemini Decisions」模板；
-  2. 原生零输出 Token 协议：直连 POST /v1beta/decisions，单次前向传递并行评估 1~1000 个布尔(noul)/单选(choice)/评分(score)问题；
-  3. 深度适配 AstrBot v4.30+：自动解决 validate_config 密钥校验、热重载冲突、WebUI 条件字段隐藏、中文问题键、2位小数概率舍入容差、空输入保护、安全拦截解析及多 Key 429 自动轮换；
-  4. 支持可选多模态输入（图片/音频/视频/PDF）与管理员联测指令 /gemini_decision_test。
-version: "1.1.1"
+desc: >-
+  在 AstrBot 的「决策模型」中接入 Google Gemini Decisions，可批量完成判断、单选和评分。
+  支持中文问题键、可选的图片、音频、视频和 PDF 输入，以及限流时的多密钥轮换。
+  管理员可使用 /gemini_decision_test 测试三种题型。
+version: "1.1.2"
 author: "zjj1280637679-ship-it"
 repo: "https://github.com/zjj1280637679-ship-it/astrbot_plugin_gemini_decision"
 social_link: "https://github.com/zjj1280637679-ship-it"
@@ -25,3 +22,5 @@ support_platforms:
   - lark
   - webchat
 astrbot_version: ">=4.29.4"
+category: provider_adapter
+short_desc: "为 AstrBot 决策模型接入 Gemini 的判断、单选和评分。"

@@ -564,37 +564,24 @@ class GeminiDecisionProvider(DecisionProvider):
         self._key_index = earliest_idx
         return earliest_idx
 
-    def _current_api_key(self) -> str:
-        slot = self._select_key_slot()
-        if slot is None:
-            return ""
-        return self.api_keys[slot]
-
-    def _mark_key_cooldown(self, slot: int, cooldown_seconds: float) -> None:
+    def _rotate_api_key(self, *, failed_slot: int, cooldown_seconds: float) -> bool:
+        """Record the sending slot's 429, even if another request already rotated."""
         n = len(self.api_keys)
-        if not (0 <= slot < n):
-            return
+        if not 0 <= failed_slot < n:
+            return False
         if len(self._key_cooldown_until) != n:
             self._key_cooldown_until = [0.0] * n
-        self._key_cooldown_until[slot] = time.monotonic() + cooldown_seconds
-
-    def _rotate_api_key(self, *, cooldown_seconds: float | None = None) -> bool:
-        n = len(self.api_keys)
-        if n == 0:
+        self._key_cooldown_until[failed_slot] = max(
+            self._key_cooldown_until[failed_slot], time.monotonic() + cooldown_seconds
+        )
+        if n == 1:
             return False
-        cur_slot = self._key_index % n
-        if cooldown_seconds is not None:
-            self._mark_key_cooldown(cur_slot, cooldown_seconds)
-        if n <= 1:
-            return False
-        self._key_index = (cur_slot + 1) % n
-        next_slot = self._select_key_slot()
-        if next_slot is not None:
-            self._key_index = next_slot
+        if self._key_index == failed_slot:
+            self._key_index = (failed_slot + 1) % n
+        self._select_key_slot()
         logger.info(
-            f"[Gemini Decision] Rotated API key to slot "
-            f"{self._key_index + 1}/{n}"
-            + (f" (prev slot cooled {cooldown_seconds:.0f}s)" if cooldown_seconds else "")
+            f"[Gemini Decision] HTTP 429 on slot {failed_slot + 1}/{n}, "
+            f"selected slot {self._key_index + 1}/{n}"
         )
         return True
 
@@ -743,28 +730,29 @@ class GeminiDecisionProvider(DecisionProvider):
             nonlocal key_rotations_remaining
             while True:
                 req_headers = {"Content-Type": "application/json"}
-                api_key = self._current_api_key()
-                existing_header_names = {
-                    k.lower() for k in self.client.headers.keys()
-                }
+                # Keep the slot local across the await. Fixed relay auth bypasses the pool.
+                slot = None
                 if (
-                    api_key
-                    and "x-goog-api-key" not in existing_header_names
-                    and "authorization" not in existing_header_names
+                    "x-goog-api-key" not in self.client.headers
+                    and "authorization" not in self.client.headers
                 ):
-                    req_headers["x-goog-api-key"] = api_key
+                    slot = self._select_key_slot()
+                    if slot is not None:
+                        req_headers["x-goog-api-key"] = self.api_keys[slot]
 
                 response = await self.client.post(
                     self.endpoint,
                     content=request_body,
                     headers=req_headers,
                 )
-                if response.status_code == 429:
-                    cooldown_s = _parse_retry_after_seconds(response)
-                    if self._rotate_api_key(cooldown_seconds=cooldown_s):
-                        if key_rotations_remaining > 0:
-                            key_rotations_remaining -= 1
-                            continue
+                if response.status_code == 429 and slot is not None:
+                    can_rotate = self._rotate_api_key(
+                        failed_slot=slot,
+                        cooldown_seconds=_parse_retry_after_seconds(response),
+                    )
+                    if can_rotate and key_rotations_remaining > 0:
+                        key_rotations_remaining -= 1
+                        continue
                 response.raise_for_status()
                 return response.json()
 
@@ -811,7 +799,7 @@ class GeminiDecisionProvider(DecisionProvider):
             elif status == 404:
                 hint = " — 请检查 API Base URL、API 版本 (应为 v1beta) 与模型 ID (gemini-decision-1)"
             elif status == 429:
-                hint = " — 已触发 Gemini API 速率限制，可配置多个 Key 自动轮换或降低并发"
+                hint = " — 服务端已限流，请降低并发或稍后重试"
             raise DecisionError(
                 f"Gemini decision endpoint returned HTTP {status}{detail}{hint}"
             ) from None
